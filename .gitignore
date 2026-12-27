@@ -1,0 +1,11 @@
+cd C:\Users\DELL\OneDrive\Documents\MEDICAL_CHATBOT
+@"
+.venv/
+.env
+.streamlit/secrets.toml
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store
+eval_results.csv
+"@ | Set-Content -Path .gitignore -Encoding UTF8
