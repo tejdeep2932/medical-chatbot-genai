@@ -225,11 +225,6 @@ def _xml_escape(text: str) -> str:
     return (text or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-RX_PATTERN = re.compile(
-    r"\b([A-Z]{3,}(?:[\s\-][A-Z0-9()]+)*\s+\d+(?:\.\d+)?\s*(?:mg|mcg|g|mL)(?:[^\n;•]*))",
-)
-
-
 def highlight_tablets_html(text: str) -> str:
     """Highlight recommended tablet/medication lines inside chat HTML."""
     out_lines: list[str] = []
@@ -267,7 +262,7 @@ def generate_prescription_pdf(
     summary_text: str,
     messages: list[dict[str, Any]],
 ) -> bytes:
-    """Generate a curated Rx & clinical summary PDF (NOT a raw chat dump) with highlighted tablets."""
+    """Generate a curated Rx & clinical summary PDF with highlighted tablets."""
     buf = io.BytesIO()
     doc = SimpleDocTemplate(
         buf,
@@ -355,7 +350,6 @@ def generate_prescription_pdf(
     )
     story.append(meta)
 
-    # Highlighted Prescribed Tablets Table
     tablets = extract_prescribed_tablets(messages, summary_text)
     story.append(Paragraph("Rx · Highlighted Tablet Prescriptions", sec_style))
     if tablets:
@@ -381,7 +375,6 @@ def generate_prescription_pdf(
     else:
         story.append(Paragraph("No specific tablet regimens were finalized yet; confirm symptoms and allergies with a physician.", body_style))
 
-    # Key Clinical Guidance (filtered, not a raw chat dump)
     story.append(Paragraph("Key Clinical Guidance", sec_style))
     key_lines = [
         ln.strip().lstrip("•-* ")
@@ -392,7 +385,6 @@ def generate_prescription_pdf(
         story.append(Paragraph(f"• {_xml_escape(ln)}", body_style))
         story.append(Spacer(1, 2))
 
-    # Patient-reported symptom snapshot (concise)
     patient_notes = [m["content"] for m in messages if m["role"] == "user"][-3:]
     if patient_notes:
         story.append(Paragraph("Reported Symptoms Snapshot", sec_style))
@@ -410,8 +402,8 @@ def generate_prescription_pdf(
     return buf.getvalue()
 
 
-def render_slower_typewriter(container: Any, text: str, speed_chars: int = 5, delay: float = 0.045) -> None:
-    """Slower, legible typewriter animation with tablet highlight pills."""
+def render_slower_typewriter(container: Any, text: str, speed_chars: int = 14, delay: float = 0.03) -> None:
+    """Chunked typewriter reveal that survives cloud proxies while keeping tablet highlights."""
     rendered = ""
     for i in range(0, len(text), speed_chars):
         rendered = text[: i + speed_chars]
@@ -432,13 +424,17 @@ def inject_ocean_aurora_theme() -> None:
         @import url('https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Fauna+One&display=swap');
 
         @keyframes oceanAurora {
-            0% { background-position: 0% 45%; }
-            50% { background-position: 100% 55%; }
-            100% { background-position: 0% 45%; }
+            0%   { background-position: 0% 20%; }
+            50%  { background-position: 100% 80%; }
+            100% { background-position: 0% 20%; }
         }
-        @keyframes causticWave {
-            0%, 100% { transform: translateY(0px) scale(1); opacity: 0.72; }
-            50% { transform: translateY(-6px) scale(1.015); opacity: 1; }
+        @keyframes heroPulse {
+            0%, 100% { transform: translateY(0px) scale(1); box-shadow: 0 22px 58px rgba(2, 132, 199, 0.26); }
+            50%      { transform: translateY(-10px) scale(1.012); box-shadow: 0 30px 76px rgba(56, 189, 248, 0.44); }
+        }
+        @keyframes waveSweep {
+            0%   { transform: translateX(-100%); }
+            100% { transform: translateX(240%); }
         }
         @keyframes blinkCursor {
             0%, 49% { opacity: 1; }
@@ -450,30 +446,18 @@ def inject_ocean_aurora_theme() -> None:
             color: #e2f1ff;
         }
 
-        .stApp {
+        [data-testid="stAppViewContainer"], .stApp {
             background:
-                radial-gradient(ellipse 85% 55% at 20% 8%, rgba(56, 189, 248, 0.30), transparent 58%),
-                radial-gradient(ellipse 75% 60% at 82% 20%, rgba(37, 99, 235, 0.28), transparent 62%),
-                radial-gradient(ellipse 90% 65% at 50% 100%, rgba(6, 78, 120, 0.55), transparent 68%),
-                linear-gradient(160deg, #030b1c 0%, #071b38 45%, #042942 78%, #021024 100%);
-            background-size: 220% 220%;
-            animation: oceanAurora 22s ease-in-out infinite;
+                radial-gradient(circle at 15% 20%, rgba(56, 189, 248, 0.52), transparent 42%),
+                radial-gradient(circle at 85% 30%, rgba(59, 130, 246, 0.48), transparent 45%),
+                radial-gradient(circle at 50% 95%, rgba(14, 165, 233, 0.55), transparent 50%),
+                linear-gradient(135deg, #020917 0%, #0a2550 50%, #06395c 100%) !important;
+            background-size: 320% 320% !important;
+            animation: oceanAurora 11s ease-in-out infinite !important;
         }
 
-        .stApp::before {
-            content: "";
-            position: fixed;
-            inset: 0;
-            pointer-events: none;
-            background: repeating-linear-gradient(
-                -18deg,
-                rgba(125, 211, 252, 0.03) 0px,
-                rgba(125, 211, 252, 0.03) 2px,
-                transparent 2px,
-                transparent 26px
-            );
-            animation: causticWave 9s ease-in-out infinite;
-            z-index: 0;
+        [data-testid="stHeader"], [data-testid="stToolbar"] {
+            background: transparent !important;
         }
 
         section[data-testid="stSidebar"] {
@@ -482,14 +466,26 @@ def inject_ocean_aurora_theme() -> None:
         }
 
         .clinic-hero {
-            background: linear-gradient(135deg, rgba(14, 65, 118, 0.58), rgba(4, 24, 54, 0.85));
-            border: 1px solid rgba(125, 211, 252, 0.36);
+            position: relative;
+            overflow: hidden;
+            background: linear-gradient(135deg, rgba(14, 65, 118, 0.65), rgba(4, 24, 54, 0.88));
+            border: 1px solid rgba(125, 211, 252, 0.52);
             border-radius: 24px;
             padding: 28px 34px;
             text-align: center;
             margin-bottom: 18px;
-            box-shadow: 0 24px 64px rgba(2, 132, 199, 0.28);
-            animation: causticWave 8s ease-in-out infinite;
+            animation: heroPulse 5.5s ease-in-out infinite;
+        }
+
+        .clinic-hero::after {
+            content: "";
+            position: absolute;
+            left: 0;
+            bottom: 0;
+            height: 3.5px;
+            width: 46%;
+            background: linear-gradient(90deg, transparent, #bae6fd, #38bdf8, transparent);
+            animation: waveSweep 3.4s ease-in-out infinite;
         }
 
         .clinic-title {
@@ -735,7 +731,7 @@ def main() -> None:
             if msg["role"] == "assistant":
                 slot = st.empty()
                 if idx == last_idx and st.session_state.animate_last:
-                    render_slower_typewriter(slot, msg["content"], speed_chars=5, delay=0.045)
+                    render_slower_typewriter(slot, msg["content"], speed_chars=14, delay=0.03)
                     st.session_state.animate_last = False
                 else:
                     slot.markdown(
