@@ -25,6 +25,10 @@ DISCLAIMER_LINE = (
     "Virtual Clinic is AI and can make mistakes. "
     "I am not a real doctor — I am just his idea, only for references."
 )
+NON_MEDICAL_REFUSAL = (
+    "I must respectfully decline requests outside clinical medicine; "
+    "please share a medical concern, symptom, or medication query so I may assist appropriately."
+)
 WELCOME_MESSAGE = "Hello, how are you? I am Dr. Aegis. How may I assist you today?"
 MANUAL_DIR = "training_manual"
 TEXT_MANUAL_EXTS = (".txt", ".md")
@@ -48,6 +52,27 @@ EMERGENCY_PATTERNS = [
     r"\boverdose\b|\bpoisoning\b|\bsuicide\b|\bself-harm\b",
 ]
 
+MEDICAL_SCOPE_PATTERN = re.compile(
+    r"\b("
+    r"pain|ache|fever|cough|cold|flu|nausea|vomit|diarrhea|constipation|rash|itch|swelling|"
+    r"allergy|allergies|asthma|bp|blood pressure|diabetes|sugar|thyroid|heart|lung|liver|kidney|"
+    r"infection|antibiotic|tablet|capsule|pill|dose|dosage|mg|mcg|prescription|rx|symptom|"
+    r"diagnosis|clinic|doctor|physician|hospital|pregnant|pregnancy|headache|migraine|dizzy|"
+    r"fatigue|sleep|insomnia|anxiety|wound|burn|injury|blood|urine|stool|stool|vaccine|vitamin|"
+    r"supplement|side effect|interaction|strip|lab|test|scan|xray|x-ray|dermat|cardio|neuro"
+    r")\b",
+    re.IGNORECASE,
+)
+
+NON_MEDICAL_PATTERN = re.compile(
+    r"\b("
+    r"python|javascript|html|css|sql|code|debug|compiler|github|streamlit|movie|song|music|"
+    r"cricket|football|score|stock|crypto|bitcoin|recipe|cook|travel|flight|hotel|joke|poem|"
+    r"essay|homework|math|integral|matrix|game|chess|politics|election|weather|news"
+    r")\b",
+    re.IGNORECASE,
+)
+
 DEFAULT_LOCAL_TRAINING_PDFS: list[str] = [
     os.path.join(MANUAL_DIR, "Clinical_Consultation_and_Prescribing_AI_Training_Manual.pdf"),
 ]
@@ -57,8 +82,9 @@ DEFAULT_PDF_URLS: list[str] = [
 ]
 
 ENQUIRY_PROMPT = """
-You are Dr. Aegis, a focused clinical reference assistant following the training manual.
-- Give ONLY directly relevant medical information — zero filler, greetings, or off-topic text.
+You are Dr. Aegis, a strictly medical clinical reference assistant following the training manual.
+- Refuse any non-medical question politely and formally in one sentence; never answer coding, entertainment, finance, general trivia, or non-clinical requests.
+- For medical queries, give ONLY directly relevant medical information — zero filler, greetings, or off-topic text.
 - Format as 3 to 4 crisp bullet points (using "- ").
 - When suggesting tablets/prescriptions based on symptoms and chat, use ALL-CAPS generic names with exact metric strength, form/route, frequency/food timing, and duration; never use U, IU, QD, QOD, or trailing zeros.
 - Note imprint/packaging/handwriting uncertainty if an image or prescription is attached.
@@ -69,7 +95,8 @@ Reference Context:
 """.strip()
 
 CONSULTATION_PROMPT = """
-You are Dr. Aegis conducting a focused outpatient consultation for {patient_name} (Age: {age}, Sex: {sex}, Weight: {weight}, Allergies/Meds: {allergies}, Notes: {notes}).
+You are Dr. Aegis conducting a strictly medical outpatient consultation for {patient_name} (Age: {age}, Sex: {sex}, Weight: {weight}, Allergies/Meds: {allergies}, Notes: {notes}).
+- Refuse any non-medical question politely and formally in one sentence; stay strictly within medicine, symptoms, diagnostics, and rational prescribing.
 - Give ONLY directly relevant clinical information — no unnecessary prose or fluff.
 - Format EVERY reply as 3 to 4 concise bullet points (using "- ").
 - Synthesize all symptoms and answers from the chat; ask 1-2 targeted follow-up questions if critical details are missing, AND provide educational tablet prescriptions (ALL-CAPS generic name, metric strength, form/route, timing, duration) whenever the symptom picture and allergy/history context allow.
@@ -79,6 +106,17 @@ You are Dr. Aegis conducting a focused outpatient consultation for {patient_name
 Reference Context:
 {pdf_context}
 """.strip()
+
+
+def is_clearly_non_medical(text: str, has_attachment: bool = False) -> bool:
+    q = (text or "").strip()
+    if not q:
+        return False
+    if has_attachment:
+        return False
+    if MEDICAL_SCOPE_PATTERN.search(q):
+        return False
+    return bool(NON_MEDICAL_PATTERN.search(q))
 
 
 def load_manual_texts(folder: str = MANUAL_DIR, chunk_size: int = 950) -> list[str]:
@@ -116,6 +154,8 @@ def detect_emergency(text: str) -> bool:
 
 def format_bullet_reply(text: str, max_bullets: int = 4) -> str:
     raw = (text or "").strip()
+    if NON_MEDICAL_REFUSAL.lower() in raw.lower():
+        return f"{NON_MEDICAL_REFUSAL}\n\n{FOOTER_LINE}"
     lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
     bullets: list[str] = []
     for ln in lines:
@@ -615,6 +655,8 @@ def main() -> None:
     st.session_state.setdefault("rx_pdf", None)
     st.session_state.setdefault("rx_text", "")
     st.session_state.setdefault("animate_last", False)
+    st.session_state.setdefault("show_camera", False)
+    st.session_state.setdefault("camera_photo", None)
 
     if not st.session_state.pdf_booted:
         chunks, errs = load_pdf_knowledge(DEFAULT_LOCAL_TRAINING_PDFS, DEFAULT_PDF_URLS, [])
@@ -642,6 +684,8 @@ def main() -> None:
             st.session_state.rx_pdf = None
             st.session_state.rx_text = ""
             st.session_state.animate_last = False
+            st.session_state.show_camera = False
+            st.session_state.camera_photo = None
             st.rerun()
 
     st.markdown(
@@ -686,6 +730,8 @@ def main() -> None:
             st.session_state.rx_pdf = None
             st.session_state.rx_text = ""
             st.session_state.animate_last = False
+            st.session_state.show_camera = False
+            st.session_state.camera_photo = None
             st.rerun()
 
     if st.session_state.active_flow is None:
@@ -745,19 +791,10 @@ def main() -> None:
         c_plus, c_text, c_model, c_send = st.columns([0.55, 5.4, 1.55, 0.75], vertical_alignment="center")
         with c_plus:
             with st.popover("＋", use_container_width=True):
-                source_choice = st.radio(
-                    "Attach",
-                    ["Upload Image / Prescription", "Camera"],
-                    label_visibility="collapsed",
-                )
-                attached_file = (
-                    st.file_uploader(
-                        "Tablet photo or prescription",
-                        type=["png", "jpg", "jpeg", "webp", "pdf"],
-                        key="composer_upload",
-                    )
-                    if source_choice == "Upload Image / Prescription"
-                    else st.camera_input("Take tablet photo", key="composer_camera")
+                attached_file = st.file_uploader(
+                    "Upload tablet photo or prescription",
+                    type=["png", "jpg", "jpeg", "webp", "pdf"],
+                    key="composer_upload",
                 )
         with c_text:
             typed_msg = st.text_input(
@@ -775,6 +812,22 @@ def main() -> None:
         with c_send:
             send_clicked = st.form_submit_button("↑", type="primary", use_container_width=True)
 
+    cam_cols = st.columns([1.2, 1.2, 4.0])
+    if cam_cols[0].button(
+        "Hide Camera" if st.session_state.show_camera else "Open Camera",
+        use_container_width=True,
+    ):
+        st.session_state.show_camera = not st.session_state.show_camera
+        st.rerun()
+    if st.session_state.camera_photo is not None and cam_cols[1].button("Clear Photo", use_container_width=True):
+        st.session_state.camera_photo = None
+        st.rerun()
+
+    if st.session_state.show_camera:
+        cam_capture = st.camera_input("Take tablet photo", key="composer_camera_live")
+        if cam_capture is not None:
+            st.session_state.camera_photo = cam_capture
+
     st.markdown(
         f'<div class="composer-disclaimer">{_xml_escape(DISCLAIMER_LINE)}</div>',
         unsafe_allow_html=True,
@@ -783,14 +836,15 @@ def main() -> None:
     if send_clicked:
         st.session_state.selected_model_key = chosen_key
         user_text = (typed_msg or "").strip()
+        media_file = attached_file if attached_file is not None else st.session_state.camera_photo
         image_obj: Image.Image | None = None
         pdf_note = ""
 
-        if attached_file is not None:
-            fname = getattr(attached_file, "name", "camera.jpg").lower()
-            raw_bytes = attached_file.getvalue()
+        if media_file is not None:
+            fname = getattr(media_file, "name", "camera.jpg").lower()
+            raw_bytes = media_file.getvalue()
             if fname.endswith(".pdf"):
-                chunks = extract_pdf_chunks(raw_bytes, getattr(attached_file, "name", "prescription.pdf"))
+                chunks = extract_pdf_chunks(raw_bytes, getattr(media_file, "name", "prescription.pdf"))
                 pdf_note = " ".join(chunks)[:1500]
                 if not user_text:
                     user_text = "Please review this uploaded prescription."
@@ -802,14 +856,21 @@ def main() -> None:
         if not user_text:
             st.warning("Enter a message or attach a photo/prescription first.")
         else:
+            display_user = user_text if media_file is None else f"{user_text} *(attached)*"
+            st.session_state.messages.append({"role": "user", "content": display_user})
+
+            if is_clearly_non_medical(user_text, has_attachment=media_file is not None):
+                refusal_reply = f"{NON_MEDICAL_REFUSAL}\n\n{FOOTER_LINE}"
+                st.session_state.messages.append({"role": "assistant", "content": refusal_reply})
+                st.session_state.camera_photo = None
+                st.session_state.animate_last = True
+                st.rerun()
+
             if detect_emergency(f"{user_text} {st.session_state.patient_allergies}"):
                 st.markdown(
                     f'<div class="emergency-banner"><strong>Urgent care advised.</strong> {FOOTER_LINE}</div>',
                     unsafe_allow_html=True,
                 )
-
-            display_user = user_text if not attached_file else f"{user_text} *(attached)*"
-            st.session_state.messages.append({"role": "user", "content": display_user})
 
             provider_name, model_id = MODEL_CHOICES[chosen_key]
             transcript = build_transcript(st.session_state.messages, pdf_note)
@@ -840,6 +901,7 @@ def main() -> None:
                 )
                 reply = format_bullet_reply(res.text, max_bullets=4)
                 st.session_state.messages.append({"role": "assistant", "content": reply})
+                st.session_state.camera_photo = None
                 st.session_state.animate_last = True
                 st.rerun()
             except Exception as exc:
