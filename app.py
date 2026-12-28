@@ -796,9 +796,11 @@ def main() -> None:
                     type=["png", "jpg", "jpeg", "webp", "pdf"],
                     key="composer_upload",
                 )
-                if st.button("Camera", key="popover_camera_btn", use_container_width=True):
-                    st.session_state.show_camera = True
-                    st.rerun()
+                cam_checked = st.checkbox(
+                    "Camera",
+                    value=st.session_state.show_camera,
+                    key="popover_camera_check",
+                )
         with c_text:
             typed_msg = st.text_input(
                 "GeminiComposerInput",
@@ -814,6 +816,10 @@ def main() -> None:
             )
         with c_send:
             send_clicked = st.form_submit_button("↑", type="primary", use_container_width=True)
+
+    if cam_checked != st.session_state.show_camera:
+        st.session_state.show_camera = cam_checked
+        st.rerun()
 
     if st.session_state.show_camera:
         cam_hdr_l, cam_hdr_r = st.columns([4, 1])
