@@ -58,7 +58,7 @@ MEDICAL_SCOPE_PATTERN = re.compile(
     r"allergy|allergies|asthma|bp|blood pressure|diabetes|sugar|thyroid|heart|lung|liver|kidney|"
     r"infection|antibiotic|tablet|capsule|pill|dose|dosage|mg|mcg|prescription|rx|symptom|"
     r"diagnosis|clinic|doctor|physician|hospital|pregnant|pregnancy|headache|migraine|dizzy|"
-    r"fatigue|sleep|insomnia|anxiety|wound|burn|injury|blood|urine|stool|stool|vaccine|vitamin|"
+    r"fatigue|sleep|insomnia|anxiety|wound|burn|injury|blood|urine|stool|vaccine|vitamin|"
     r"supplement|side effect|interaction|strip|lab|test|scan|xray|x-ray|dermat|cardio|neuro"
     r")\b",
     re.IGNORECASE,
@@ -796,6 +796,9 @@ def main() -> None:
                     type=["png", "jpg", "jpeg", "webp", "pdf"],
                     key="composer_upload",
                 )
+                if st.button("Camera", key="popover_camera_btn", use_container_width=True):
+                    st.session_state.show_camera = True
+                    st.rerun()
         with c_text:
             typed_msg = st.text_input(
                 "GeminiComposerInput",
@@ -812,21 +815,20 @@ def main() -> None:
         with c_send:
             send_clicked = st.form_submit_button("↑", type="primary", use_container_width=True)
 
-    cam_cols = st.columns([1.2, 1.2, 4.0])
-    if cam_cols[0].button(
-        "Hide Camera" if st.session_state.show_camera else "Open Camera",
-        use_container_width=True,
-    ):
-        st.session_state.show_camera = not st.session_state.show_camera
-        st.rerun()
-    if st.session_state.camera_photo is not None and cam_cols[1].button("Clear Photo", use_container_width=True):
-        st.session_state.camera_photo = None
-        st.rerun()
-
     if st.session_state.show_camera:
+        cam_hdr_l, cam_hdr_r = st.columns([4, 1])
+        cam_hdr_l.caption("Camera active — capture your tablet or strip photo below.")
+        if cam_hdr_r.button("Close Camera", key="close_camera_btn", use_container_width=True):
+            st.session_state.show_camera = False
+            st.rerun()
+
         cam_capture = st.camera_input("Take tablet photo", key="composer_camera_live")
         if cam_capture is not None:
             st.session_state.camera_photo = cam_capture
+
+        if st.session_state.camera_photo is not None and st.button("Clear Photo", key="clear_cam_btn"):
+            st.session_state.camera_photo = None
+            st.rerun()
 
     st.markdown(
         f'<div class="composer-disclaimer">{_xml_escape(DISCLAIMER_LINE)}</div>',
@@ -863,6 +865,7 @@ def main() -> None:
                 refusal_reply = f"{NON_MEDICAL_REFUSAL}\n\n{FOOTER_LINE}"
                 st.session_state.messages.append({"role": "assistant", "content": refusal_reply})
                 st.session_state.camera_photo = None
+                st.session_state.show_camera = False
                 st.session_state.animate_last = True
                 st.rerun()
 
@@ -902,6 +905,7 @@ def main() -> None:
                 reply = format_bullet_reply(res.text, max_bullets=4)
                 st.session_state.messages.append({"role": "assistant", "content": reply})
                 st.session_state.camera_photo = None
+                st.session_state.show_camera = False
                 st.session_state.animate_last = True
                 st.rerun()
             except Exception as exc:
