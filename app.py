@@ -84,9 +84,8 @@ DEFAULT_PDF_URLS: list[str] = [
 ENQUIRY_PROMPT = """
 You are Dr. Aegis, a strictly medical clinical reference assistant following the training manual.
 - Refuse any non-medical question politely and formally in one sentence; never answer coding, entertainment, finance, general trivia, or non-clinical requests.
-- For medical queries, give ONLY directly relevant medical information — zero filler, greetings, or off-topic text.
-- Format as 3 to 4 crisp bullet points (using "- ").
-- When suggesting tablets/prescriptions based on symptoms and chat, use ALL-CAPS generic names with exact metric strength, form/route, frequency/food timing, and duration; never use U, IU, QD, QOD, or trailing zeros.
+- Do NOT suggest or name any tablets, doses, or prescriptions unless the user has explicitly described symptoms, a condition, or attached a medication/prescription to review. If the query is vague or has no symptoms yet, ask 1-2 focused clarifying questions instead of prescribing.
+- When symptoms ARE provided, give 3 to 4 crisp bullet points ("- ") with zero filler. Only when clinically appropriate after symptom context, format tablets as ALL-CAPS generic names with metric strength, form/route, frequency/timing, and duration; never use U, IU, QD, QOD, or trailing zeros.
 - Note imprint/packaging/handwriting uncertainty if an image or prescription is attached.
 - End with: {footer}
 
@@ -97,9 +96,8 @@ Reference Context:
 CONSULTATION_PROMPT = """
 You are Dr. Aegis conducting a strictly medical outpatient consultation for {patient_name} (Age: {age}, Sex: {sex}, Weight: {weight}, Allergies/Meds: {allergies}, Notes: {notes}).
 - Refuse any non-medical question politely and formally in one sentence; stay strictly within medicine, symptoms, diagnostics, and rational prescribing.
-- Give ONLY directly relevant clinical information — no unnecessary prose or fluff.
-- Format EVERY reply as 3 to 4 concise bullet points (using "- ").
-- Synthesize all symptoms and answers from the chat; ask 1-2 targeted follow-up questions if critical details are missing, AND provide educational tablet prescriptions (ALL-CAPS generic name, metric strength, form/route, timing, duration) whenever the symptom picture and allergy/history context allow.
+- CRITICAL PRESCRIBING GATE: Never recommend tablets, medications, or regimens until the patient has actually reported specific symptoms or attached a medication/prescription in the conversation. If no symptoms have been stated yet, ask 2 targeted intake questions (chief complaint, duration/severity, red flags) and do NOT output any tablet names.
+- Format EVERY reply as 3 to 4 concise bullet points ("- ") with zero fluff.
 - Never use unsafe abbreviations (no U, IU, QD, QOD, or trailing zeros like 5.0 mg).
 - End with: {footer}
 
@@ -117,6 +115,15 @@ def is_clearly_non_medical(text: str, has_attachment: bool = False) -> bool:
     if MEDICAL_SCOPE_PATTERN.search(q):
         return False
     return bool(NON_MEDICAL_PATTERN.search(q))
+
+
+def has_reported_symptoms(messages: list[dict[str, Any]], attachment_note: str = "", has_image: bool = False) -> bool:
+    if has_image or bool((attachment_note or "").strip()):
+        return True
+    user_text = " ".join(m["content"] for m in messages if m["role"] == "user").strip()
+    if not user_text:
+        return False
+    return bool(MEDICAL_SCOPE_PATTERN.search(user_text))
 
 
 def load_manual_texts(folder: str = MANUAL_DIR, chunk_size: int = 950) -> list[str]:
@@ -152,19 +159,25 @@ def detect_emergency(text: str) -> bool:
     return any(re.search(pat, q) for pat in EMERGENCY_PATTERNS)
 
 
-def format_bullet_reply(text: str, max_bullets: int = 4) -> str:
+def format_bullet_reply(text: str, max_bullets: int = 4, allow_tablets: bool = True) -> str:
     raw = (text or "").strip()
     if NON_MEDICAL_REFUSAL.lower() in raw.lower():
         return f"{NON_MEDICAL_REFUSAL}\n\n{FOOTER_LINE}"
     lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
     bullets: list[str] = []
+    tablet_rx = re.compile(r"\b[A-Z]{3,}(?:[\s\-][A-Z0-9()]+)*\s+\d+(?:\.\d+)?\s*(?:mg|mcg|g|mL)\b")
     for ln in lines:
         if ln == FOOTER_LINE or FOOTER_LINE.lower() in ln.lower():
             continue
         cleaned = re.sub(r"^(?:[-*•]+|\d+[.)])\s*", "", ln).strip()
-        if cleaned:
-            bullets.append(f"• {cleaned}")
-    bullets = bullets[:max_bullets] if bullets else ["• Share symptom duration, severity, and allergies for a targeted tablet plan."]
+        if not cleaned:
+            continue
+        if not allow_tablets and tablet_rx.search(cleaned):
+            continue
+        bullets.append(f"• {cleaned}")
+    if not allow_tablets and not bullets:
+        bullets = ["• Please describe your main symptoms, how long they have lasted, and any allergies before I discuss medications."]
+    bullets = bullets[:max_bullets] if bullets else ["• Share symptom duration, severity, and allergies so I can help."]
     return "\n".join(bullets) + f"\n\n{FOOTER_LINE}"
 
 
@@ -655,7 +668,7 @@ def main() -> None:
     st.session_state.setdefault("rx_pdf", None)
     st.session_state.setdefault("rx_text", "")
     st.session_state.setdefault("animate_last", False)
-    st.session_state.setdefault("show_camera", False)
+    st.session_state.setdefault("attach_mode", "Upload Image / Prescription")
     st.session_state.setdefault("camera_photo", None)
 
     if not st.session_state.pdf_booted:
@@ -684,7 +697,7 @@ def main() -> None:
             st.session_state.rx_pdf = None
             st.session_state.rx_text = ""
             st.session_state.animate_last = False
-            st.session_state.show_camera = False
+            st.session_state.attach_mode = "Upload Image / Prescription"
             st.session_state.camera_photo = None
             st.rerun()
 
@@ -730,7 +743,7 @@ def main() -> None:
             st.session_state.rx_pdf = None
             st.session_state.rx_text = ""
             st.session_state.animate_last = False
-            st.session_state.show_camera = False
+            st.session_state.attach_mode = "Upload Image / Prescription"
             st.session_state.camera_photo = None
             st.rerun()
 
@@ -791,15 +804,18 @@ def main() -> None:
         c_plus, c_text, c_model, c_send = st.columns([0.55, 5.4, 1.55, 0.75], vertical_alignment="center")
         with c_plus:
             with st.popover("＋", use_container_width=True):
+                mode_idx = 1 if st.session_state.attach_mode == "Camera" else 0
+                popover_mode = st.radio(
+                    "Attach source",
+                    ["Upload Image / Prescription", "Camera"],
+                    index=mode_idx,
+                    key="popover_attach_mode",
+                    label_visibility="collapsed",
+                )
                 attached_file = st.file_uploader(
                     "Upload tablet photo or prescription",
                     type=["png", "jpg", "jpeg", "webp", "pdf"],
                     key="composer_upload",
-                )
-                cam_checked = st.checkbox(
-                    "Camera",
-                    value=st.session_state.show_camera,
-                    key="popover_camera_check",
                 )
         with c_text:
             typed_msg = st.text_input(
@@ -817,24 +833,12 @@ def main() -> None:
         with c_send:
             send_clicked = st.form_submit_button("↑", type="primary", use_container_width=True)
 
-    if cam_checked != st.session_state.show_camera:
-        st.session_state.show_camera = cam_checked
-        st.rerun()
+    st.session_state.attach_mode = popover_mode
 
-    if st.session_state.show_camera:
-        cam_hdr_l, cam_hdr_r = st.columns([4, 1])
-        cam_hdr_l.caption("Camera active — capture your tablet or strip photo below.")
-        if cam_hdr_r.button("Close Camera", key="close_camera_btn", use_container_width=True):
-            st.session_state.show_camera = False
-            st.rerun()
-
+    if st.session_state.attach_mode == "Camera":
         cam_capture = st.camera_input("Take tablet photo", key="composer_camera_live")
         if cam_capture is not None:
             st.session_state.camera_photo = cam_capture
-
-        if st.session_state.camera_photo is not None and st.button("Clear Photo", key="clear_cam_btn"):
-            st.session_state.camera_photo = None
-            st.rerun()
 
     st.markdown(
         f'<div class="composer-disclaimer">{_xml_escape(DISCLAIMER_LINE)}</div>',
@@ -871,7 +875,7 @@ def main() -> None:
                 refusal_reply = f"{NON_MEDICAL_REFUSAL}\n\n{FOOTER_LINE}"
                 st.session_state.messages.append({"role": "assistant", "content": refusal_reply})
                 st.session_state.camera_photo = None
-                st.session_state.show_camera = False
+                st.session_state.attach_mode = "Upload Image / Prescription"
                 st.session_state.animate_last = True
                 st.rerun()
 
@@ -884,6 +888,11 @@ def main() -> None:
             provider_name, model_id = MODEL_CHOICES[chosen_key]
             transcript = build_transcript(st.session_state.messages, pdf_note)
             pdf_context = retrieve_context(st.session_state.pdf_chunks, transcript)
+            allow_tablets = has_reported_symptoms(
+                st.session_state.messages,
+                attachment_note=pdf_note,
+                has_image=image_obj is not None,
+            )
 
             if st.session_state.active_flow == "consultation":
                 sys_prompt = CONSULTATION_PROMPT.format(
@@ -908,10 +917,10 @@ def main() -> None:
                     user_prompt=transcript,
                     image=image_obj if provider_name == "Gemini" else None,
                 )
-                reply = format_bullet_reply(res.text, max_bullets=4)
+                reply = format_bullet_reply(res.text, max_bullets=4, allow_tablets=allow_tablets)
                 st.session_state.messages.append({"role": "assistant", "content": reply})
                 st.session_state.camera_photo = None
-                st.session_state.show_camera = False
+                st.session_state.attach_mode = "Upload Image / Prescription"
                 st.session_state.animate_last = True
                 st.rerun()
             except Exception as exc:
@@ -925,6 +934,7 @@ def main() -> None:
                 provider_name, model_id = MODEL_CHOICES[st.session_state.selected_model_key]
                 transcript = build_transcript(st.session_state.messages)
                 pdf_context = retrieve_context(st.session_state.pdf_chunks, transcript)
+                allow_tablets = has_reported_symptoms(st.session_state.messages)
                 sys_prompt = CONSULTATION_PROMPT.format(
                     patient_name=st.session_state.patient_name or "Patient",
                     age=st.session_state.patient_age or "Not provided",
@@ -948,7 +958,7 @@ def main() -> None:
                         user_prompt=rx_prompt,
                         image=None,
                     )
-                    rx_text = format_bullet_reply(res.text, max_bullets=4)
+                    rx_text = format_bullet_reply(res.text, max_bullets=4, allow_tablets=allow_tablets)
                     st.session_state.rx_text = rx_text
                     st.session_state.rx_pdf = generate_prescription_pdf(
                         patient_name=st.session_state.patient_name,
